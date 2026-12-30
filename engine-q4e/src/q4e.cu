@@ -3250,11 +3250,11 @@ struct Engine {
     }
     // Q4E_ON=qhead (28 Dec 2026, 404 Engine; q4e_head.cuh): the winner by a pass over 4 bits a weight and the file's weights for the few rows left. The logits themselves are made when somebody asks
     static inline bool s_hout = false;
-    static bool qhead_ok(const Card& kc, int T) { return T >= 1 && T <= 5 && nsm() == 56 && kc.hq.P && on("qhead") && on("khead") && !kc.out.q8 && kc.out.type == T_Q6_K; }
+    static bool qhead_ok(const Card& kc, int T) { return T >= 1 && T <= 5 && nsm() == 56 && kc.hq.P && kc.x_fw && on("qhead") && on("khead") && !kc.out.q8 && kc.out.type == T_Q6_K; }  // kc.x_fw: qhead writes into the other card's memory (needs P2P)
     void head_copies() {
         for (auto& kc : k) {
             CK(cudaSetDevice(kc.dev));
-            if (nsm() != 56 || !on("qhead") || kc.out.q8 || kc.out.type != T_Q6_K) continue;
+            if (nsm() != 56 || !on("qhead") || !kc.x_fw || kc.out.q8 || kc.out.type != T_Q6_K) continue;
             if (!kc.hq.P) {
                 kc.hq = head_copy(kc.out.d, VOCAB / 2, nullptr, false, kc.st);
                 CK(cudaMalloc(&kc.hq_w, HEAD_WORDS * 4));
@@ -3264,7 +3264,7 @@ struct Engine {
             }
             if (!kc.hdq.P && kc.dout.d && !kc.dout.q8 && kc.dout.type == T_Q6_K && kc.d_dids) kc.hdq = head_copy(kc.dout.d, kc.nd, kc.d_dids, true, kc.st);
         }
-        for (int c = 0; c < 2; ++c) k[c].hq_o = k[c ^ 1].hq_w, k[c].hdq_o = k[c ^ 1].hdq_w;
+        for (int c = 0; c < 2; ++c) if (k[c].x_fw) k[c].hq_o = k[c ^ 1].hq_w, k[c].hdq_o = k[c ^ 1].hdq_w;
         CK(cudaSetDevice(k[0].dev));
     }
     int hx_T = 0;            // the last window's rows whose logits do not exist (w_hx has what they are made of)
@@ -4910,7 +4910,7 @@ struct Engine {
         if (jn) CK(cudaMemcpyAsync(kc.m_out, kc.w_res, (size_t) tg() * D * 4, cudaMemcpyDeviceToDevice, kc.st));
         // Q4E_ON=dhead (28 Dec, 404 Engine): the head and k_w_argmax_p in one launch, the logits not kept (Q4E_TREESTAT reads them). The same drafts; their
         // probabilities to the last bits
-        if (kc.hdq.P && s_T >= 1 && on("qhead") && on("dhead") && !s_multi && !std::getenv("Q4E_TREESTAT") &&
+        if (kc.hdq.P && s_T >= 1 && kc.x_fw && on("qhead") && on("dhead") && !s_multi && !std::getenv("Q4E_TREESTAT") &&
             head_go(s_T, HeadCall{kc.hdq, kc.dout.d, 0, kc.w_mixed, kc.m_am, nullptr, kc.hdq_w, kc.hdq_o, kc.d_hbest, kc.d_hdone, kc.d_pos, couple(kc) ? (const void*) kc.d_nk : (const void*) kc.f_none}, true, kc.st)) return;
         if (!kc.dout.q8 && kc.dout.type == T_Q6_K && s_T >= 1 && s_T <= 8 && on("dhead") && !std::getenv("Q4E_TREESTAT")) {
             with_T([&](auto tt) {
