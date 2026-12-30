@@ -1,5 +1,6 @@
 // q4e_rec.cuh (28 Dec 2026, 404 Engine; Q4E_ON=rec): the recurrence and its output matrix in one launch, windows of 1 to 5 rows: k_w_gdn_out's sums, words and bits, made anew around its time line
 //   - THE STATE IS DOUBLE: a launch reads S_ and writes Sn, the next one the other way round. S_ stays what the log behind it starts from (k_gdn_replay's snap); nothing is copied, 1 MB less goes to memory.
+//     29 Dec 2026: which way round is psnap[1], a word the host writes with the window's inputs (1: read Sn, write S_), so that one window graph does for both
 //   - 32 blocks have half a head each (64 columns; 32 KB in four warps) and 30 rows of the matrix, 24 blocks 45 or 46 rows: so each SM takes in about 100 KB, and all rows lie in registers when x comes.
 //     A row warp has two loads of 512 bytes under way: more would only stand in the queue in front of the walk's and x's words.
 //   - A column's sums go through its 128 rows one after another: 64 rows a warp, two turns a pass. A barrier takes 300 clocks (bench/mb_hand.cu), looking for the number in shared memory 140.
@@ -153,9 +154,10 @@ __global__ void __launch_bounds__(RC_W * 32, 1) k_w_rec(const float* qkvz, const
     const int h = bk >> 1, hf = bk & 1, kh = h & 7, rg = w >> 1, wc = w & 1, jl = wc * 32 + lane;   // the head, its half, its key head; of the state's warps (0 - 3): the rows' half, the columns' quarter, the column
     const bool own = h < 8 && hf == 0;   // of the four blocks with this key head the one that writes its q and k convolution state
     const int ch = w >= 4 ? ((w - 4) >> 2) * 1024 + kh * 128 + ((w - 4) & 3) * 32 + lane : 2048 + h * 128 + hf * 64 + jl;   // a channel of q or k, of v a thread
-    float* const lg0 = S_ + GS_NS;       // the log
     Q4E_ST(0);
     const uint32_t g0 = m5_ld1<0>(gb + bk);
+    uint32_t sd = 0u;
+    if (head) sd = m5_ld1<4>(psnap);
     if (w == 0) {
         if (lane < 12) rdy[lane] = lane == 2 || (lane >= 4 && lane < 4 + 2 * TT) ? 0u : 1u;
         if (lane < 12) xr[lane] = head && lane < 4 ? 1u : 0u;
@@ -173,13 +175,14 @@ __global__ void __launch_bounds__(RC_W * 32, 1) k_w_rec(const float* qkvz, const
         const bool cv = rg != 1;
         if (cv) c1.ask(cw, cst, qkvz, ch);
         const uint32_t si = m5_ld1<0>(psnap);
+        float *const S0 = sd ? Sn : S_, *const S1 = sd ? S_ : Sn, *const lg0 = S0 + GS_NS;   // where the state is, where it goes; the log
         uint32_t al, be, db, sa;
         if (rg == 1) {   // the gates, a token a thread
             const float* const qt = qkvz + min(lane, TT - 1) * LDQ + 6144 + h;
             be = m5_ld1<0>(qt), al = m5_ld1<64>(qt), db = m5_ld1<0>(dt_bias + h), sa = m5_ld1<0>(ssm_a + h);
         }
         float S[64];
-        const float* const sp = S_ + h * 128 * 128 + (rg & 1) * 64 * 128 + hf * 64 + jl;
+        const float* const sp = S0 + h * 128 * 128 + (rg & 1) * 64 * 128 + hf * 64 + jl;
         auto rows = [&](auto from, auto to) {
             m2_each<decltype(to)::value, decltype(from)::value>([&](auto m) { constexpr int M = decltype(m)::value; S[M] = __uint_as_float(m5_ld1<512 * M>(sp)); });
         };
@@ -274,7 +277,7 @@ __global__ void __launch_bounds__(RC_W * 32, 1) k_w_rec(const float* qkvz, const
             }
             Q4E_ST(4);
             rc_till(rc_at(fre));   // 32 KB of stores would stand in front of the last o
-            float* const sn = Sn + (sp - S_);
+            float* const sn = S1 + (sp - S0);
 #pragma unroll
             for (int m = 0; m < 64; ++m) sn[128 * m] = S[m];
         } else {   // ---- the norms

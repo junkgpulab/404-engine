@@ -4,8 +4,8 @@ title: "404 Engine: Qwen 4 35B on two Tesla P100s"
 type: software
 authors:
   - name: "Junk GPU Lab"
-version: 1.0.0
-date-released: 2026-12-29
+version: 1.1.0
+date-released: 2026-12-30
 license: MIT
 repository-code: "https://github.com/junkgpulab/404-engine"
 abstract: "An inference engine for Qwen4-35B-A3B (UD-Q4_K_XL) on two Tesla P100 16 GB cards. Built on the Q4E engine of Scream-P100, with its writing part rewritten."

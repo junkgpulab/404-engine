@@ -40,9 +40,13 @@ __device__ __forceinline__ float4 xp_i4(uint32_t v) {
 }
 // (a & 0x0F0F0F0F) | (b & 0xF0F0F0F0), one LOP3
 __device__ __forceinline__ uint32_t xp_sel(uint32_t a, uint32_t b) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 500   // Kepler has no LOP3
+    return (a & 0x0F0F0F0Fu) | (b & 0xF0F0F0F0u);
+#else
     uint32_t r;
     asm("lop3.b32 %0, %1, %2, %3, 0xE4;" : "=r"(r) : "r"(a), "r"(b), "r"(0x0F0F0F0Fu));
     return r;
+#endif
 }
 // four more products of a sum, in order
 __device__ __forceinline__ float xp_mac(float a, const float4& w, const float4& x) {

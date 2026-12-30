@@ -136,3 +136,23 @@ The two-step output head (`qhead`) wrote into the other card's memory without as
 | with the fix, no P2P | 337 / 361 | 0 | 164 |
 
 All 80 answers and the story are the same in the three runs, word for word.
+
+## 30 December: pictures and four chats (version 1.1)
+
+Scream-P100 took over our writing kernels on 30 December and made them work with pictures, several chats and contexts in the computer's memory (commit `d333c57`). We took their engine files back, kept our two changes (`--lookup 4`, copying from the last 256K tokens), and measured whether one chat still runs at full speed. Two P100s, 175 W a card, temperature 0, 80 HumanEval+ tasks and one story, one run each.
+
+| Setting | middle / top | at 404 or more | story |
+|---|---|---|---|
+| version 1.0 with the P2P fix | 467 / 501 | 79 | 230 |
+| Scream-P100 as it ships, one chat, 768K, `--lookup 7` | 397 / 421 | 22 | 222 |
+| the same with `--lookup 4` | 456 / 495 | 79 | 223 |
+| + pictures | 460 / 492 | 79 | 222 |
+| + pictures, 256K | 458 / 492 | 79 | 222 |
+| + pictures, 64K: **version 1.1** | 468 / 501 | 79 | 230 |
+| + pictures, four chats, 768K, one of them busy | 458 / 493 | 78 | 221 |
+
+- All 80 answers and the story are the same in every row, word for word.
+- Pictures cost no speed when none is sent. The long context costs about 2 %, so 64K stays the normal setting.
+- Four chats share the cards, they do not add up: five short tasks a chat, waiting and reading included, 271 tokens per second for one chat, 220 for two together, 249 for four together.
+- Two test pictures, a receipt with coloured shapes and a character: all text, shapes and colours right. The processor looks at the picture, 5.5 and 12 seconds from question to finished answer.
+- Installed from scratch in a new folder with the steps on the page: one chat 468 / 502, 79, story 229.

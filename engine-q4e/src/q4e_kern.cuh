@@ -152,10 +152,15 @@ __host__ __device__ constexpr int dc_of(int products) { return products >= 3 ? 1
 // every byte (sl = 6 - q2, sh = 2 - q2). The value sits in a byte's upper six bits with its top bit turned round: that is 4 (v - 32) as an int8
 __device__ __forceinline__ void q6x4(uint32_t u, uint32_t hb, int sl, int sh, float4& l, float4& f) {
     uint32_t a, b;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 500   // Kepler has no LOP3
+    a = (((u << 2) & 0x3C3C3C3Cu) | ((hb << sl) & 0xC3C3C3C3u)) & 0xFCFCFCFCu ^ 0x80808080u;
+    b = (((u >> 2) & 0x3C3C3C3Cu) | ((hb << sh) & 0xC3C3C3C3u)) & 0xFCFCFCFCu ^ 0x80808080u;
+#else
     asm("lop3.b32 %0, %1, %2, 0x3C3C3C3C, 0xE4;" : "=r"(a) : "r"(u << 2), "r"(hb << sl));   // (x & c) | (y & ~c)
     asm("lop3.b32 %0, %1, %2, 0x3C3C3C3C, 0xE4;" : "=r"(b) : "r"(u >> 2), "r"(hb << sh));
     asm("lop3.b32 %0, %0, %1, 0x80808080, 0x6A;" : "+r"(a) : "r"(0xFCFCFCFCu));             // (x & y) ^ c
     asm("lop3.b32 %0, %0, %1, 0x80808080, 0x6A;" : "+r"(b) : "r"(0xFCFCFCFCu));
+#endif
     l = s8x4d<1>(a), f = s8x4d<1>(b);
 }
 // Q4E_HCVT (27 Dec, 404 Engine): bytes to f32 through f16. PRMT runs at half rate on the P100 (31 a clock and SM against 61 for FADD / FFMA),

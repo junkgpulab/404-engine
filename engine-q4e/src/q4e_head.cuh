@@ -69,9 +69,14 @@ __global__ void k_qh_pack(const uint8_t* W, int M, uint32_t* P, float4* se, cons
 
 // ---------------------------------------------------------------- the launch
 __device__ __forceinline__ uint32_t qh_fma2(uint32_t a, uint32_t b, uint32_t c) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 530   // Maxwell and Kepler have no f16 arithmetic: q4e_sm52.cuh's stand-in, compiled there and never run (56 SMs only)
+    const half2 d = __hfma2(*(const half2*) &a, *(const half2*) &b, *(const half2*) &c);
+    return *(const uint32_t*) &d;
+#else
     uint32_t d;
     asm("fma.rn.f16x2 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(c));
     return d;
+#endif
 }
 __device__ __forceinline__ float qh_flush(uint32_t a) {   // both halves' sum
     const half2 h = *(const half2*) &a;

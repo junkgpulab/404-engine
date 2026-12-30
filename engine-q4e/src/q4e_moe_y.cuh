@@ -29,6 +29,7 @@ __device__ __forceinline__ float my_silu(float v) {
     if (__builtin_expect(!(d < 0x1p90f && a > 0x1p-30f && a < 0x1p90f), 0)) q = v / d;
     return q;
 }
+#ifdef Q4E_MOEY   // (not used since k_moe_z; nvcc 12.4 stops with an internal error on it)
 // k_moe_x's arguments (FL): h two buffers of LEAP_T N words, all XNONE at first; mf: launches made, a word a block; zero: 0, which the compiler does not know
 template <int TYG, int TYD, bool SH = true>
 __global__ void __launch_bounds__(512) k_moe_y(const uint8_t* G, const uint8_t* U, const uint8_t* Dw, const int* sel, const float* wsel, const float* x, float* h, float* y,
@@ -308,4 +309,5 @@ __global__ void __launch_bounds__(512) k_moe_y(const uint8_t* G, const uint8_t* 
     Q4E_ST(9);
     Q4E_ST_SYNC();
 }
+#endif
 }  // namespace q4e

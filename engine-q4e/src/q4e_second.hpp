@@ -11,7 +11,7 @@
 #include <mutex>
 #include <thread>
 #if defined(__x86_64__)
-#include <immintrin.h>
+#include <emmintrin.h>   // (_mm_pause; nvcc 12.4 does not read all of immintrin.h of GCC 13)
 #endif
 namespace q4e {
 class Second {

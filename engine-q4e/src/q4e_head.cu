@@ -1,6 +1,7 @@
 // q4e_head.cu (28 Dec 2026, 404 Engine): q4e_head.hpp's launches, a translation unit of its own as q4e_leap.cu
 #include "q4e_head.hpp"
 #include <cuda_fp16.h>
+#include "q4e_sm52.cuh"   // __hfma2 on Maxwell (sm_52 builds only)
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

@@ -4,12 +4,14 @@
 #   DATA/strata-v0.2.9    Strata's server and tools at v0.2.9, with their Python environment (.venv)
 #   DATA/models           Qwen4-35B-A3B's two UD-Q4_K_XL files (36 GB), checked against SHA-256
 #   DATA/prep/tokenizer   the tokenizer folder, from the model file
-#   DATA/profile-one.json the one-chat settings; profile404.py makes profile-404.json from it
+#   DATA/profile-one.json the one-chat settings; profile404.py makes profile-404.json from it (profile.json: four chats)
+#   DATA/strata-v0.2.9/build-vision/bin/strata-vision   the picture encoder; it runs on the processor
 #
 # A step whose result is already there is skipped, so after an interruption it is simply run again.
 #
 # Options:
 #   --check          the checks and what is still to do; changes nothing
+#   --no-pictures    leaves out the picture part: no projector download (0.9 GB) and no picture encoder to build
 #   --models DIR     the model files somewhere else (for example already downloaded); missing ones are downloaded there
 #   --strata DIR     an existing Strata checkout at v0.2.9 instead of DATA/strata-v0.2.9
 #   --gpu A,B        the two P100 as nvidia-smi numbers them; default: the two there are, or with more the pair on two CPUs
@@ -75,10 +77,10 @@ declare -A SHA=([${IQ3_S[0]}]=4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb8
                 [$MMPROJ]=b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0
                 [$QWEN4_MMPROJ]=3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6)
 
-[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--check] [--models DIR] [--strata DIR] [--gpu A,B]"
+[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--check] [--no-pictures] [--models DIR] [--strata DIR] [--gpu A,B]"
 DATA=$1
 shift
-MODEL=qwen4_35b ENGINE=q4e QUANT=q4_k_xl MODELS='' STRATA='' PICTURES=0 PICTURES_GPU=0 CPU_EXPERTS=0 PRIOR=0 RAM=96 RAM_SET=0 CODER=0 FAST=0 CHECK=0 GPU='' P5000=0
+MODEL=qwen4_35b ENGINE=q4e QUANT=q4_k_xl MODELS='' STRATA='' PICTURES=1 PICTURES_GPU=0 CPU_EXPERTS=0 PRIOR=0 RAM=96 RAM_SET=0 CODER=0 FAST=0 CHECK=0 GPU='' P5000=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL=${2:?--model iq3_s, q4_k_xl, edge0 or qwen4_35b}
@@ -102,7 +104,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown option $1" ;;
   esac
 done
-[ "$MODEL/$ENGINE/$QUANT/$PICTURES/$P5000" = qwen4_35b/q4e/q4_k_xl/0/0 ] ||
+[ "$MODEL/$ENGINE/$QUANT/$P5000" = qwen4_35b/q4e/q4_k_xl/0 ] ||
   die "404 Engine runs Qwen4-35B-A3B UD-Q4_K_XL on two Tesla P100 only; for other models and cards: https://github.com/Megla123/Scream-P100"
 [ "$RAM" != 64 ] || [ "$MODEL" != edge0 ] || die "--ram 64: not with Edge0 (its profile needs 96 GB); the IQ3_S file or the UD-Q4_K_XL"
 [ "$RAM" != 64 ] || [ "$FAST" = 0 ] || die "--ram 64: the exact UD-Q4_K_XL only; the fast profile below 96 GB is --ram 32 (it runs on 64 GB too)"
@@ -476,6 +478,11 @@ fi
 
 # ------------------------------------------------------------------ the run config
 CFG=$DATA/profile.json
+# settings from before pictures (404 Engine 1.0): put aside and written again
+if [ "$PICTURES" = 1 ] && [ "$CHECK" = 0 ] && [ -f "$DATA/profile-one.json" ] && ! grep -q '"vision"' "$DATA/profile-one.json"; then
+  say "the old settings have no pictures: kept as profile*.json.old, writing new ones"
+  for f in "$CFG" "$DATA/profile-one.json"; do [ ! -f "$f" ] || mv "$f" "$f.old"; done
+fi
 if [ -f "$CFG" ]; then
   ok "run config $CFG (kept; delete it to write it again)"
   had=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("gpu", ""))' "$CFG" 2>/dev/null || true)
@@ -510,6 +517,5 @@ CFG1=$DATA/profile-one.json
 if [ "$CHECK" = 1 ]; then
   say "$TODO step(s) to do"
 else
-  say "done. Start it with: bash $HERE/run.sh $DATA"
-  if [ "$ENGINE" = q4e ] && [ -f "$CFG1" ]; then say "one conversation at a time (reads faster): bash $HERE/run.sh $DATA --config $CFG1"; fi
+  say "done. Now: python3 $HERE/profile404.py $DATA, then: bash $HERE/run.sh $DATA --config $DATA/profile-404.json"
 fi
