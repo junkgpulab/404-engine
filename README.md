@@ -2,6 +2,8 @@
 
 **Qwen 4 35B at 404 tokens per second and more, on two Tesla P100 cards from 2016.**
 
+Made by Junk GPU Lab. [Watch how it was built](https://www.youtube.com/watch?v=q1N5hxv9Bo0) · [More tests on old GPUs](https://www.youtube.com/@junkgpulab)
+
 > **This needs two Tesla P100 16 GB cards. It does not run on anything else.** Two P40s? [Scream](https://github.com/Megla123/Scream-P100) has a build for your cards.
 
 404 Engine is the Q4E engine of [Scream-P100](https://github.com/Megla123/Scream-P100) with its writing part rewritten for the P100. The model file stays the same, and so do the answers: at temperature 0 all 80 test answers match the original engine word for word.
