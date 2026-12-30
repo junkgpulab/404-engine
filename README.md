@@ -81,6 +81,7 @@ Everything we tried, with the numbers and the failures: `EXPERIMENTS.md`. The wh
 ## Limits
 
 - This model file only: Qwen4-35B-A3B UD-Q4_K_XL. Tested with Unsloth's UD-Q4_K_XL file from before 28 December. The installer downloads that exact file.
+- 12 GB P100s: not tested by us, and `check.sh` stops there. mrjohnk has it running on two of them with the smaller UD-Q3_K_XL file, 207 tokens per second on mixed work at 150 W a card. [How to do it](https://github.com/junkgpulab/404-engine/issues/1).
 - One chat at a time, 64K tokens of context (256K with `--long`), no pictures
 - Without P2P between the cards it is slower: 337 tokens per second on the 80 tasks instead of 467, prose 164 instead of 230, with the same answers word for word. Until 30 December it crashed there. Found and fixed by justinbukoski, confirmed by Neon-Pumpkin. Installed before that? Update and run `bash engine-q4e/build.sh` again.
 - Prose stays under 300 tokens per second
