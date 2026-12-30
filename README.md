@@ -34,7 +34,7 @@ The same 80 tasks on the same two cards: llama.cpp 45 (standard settings, 28 Dec
 ## What you need
 
 - Two Tesla P100 16 GB (PCIe), each ideally in a PCIe 3.0 x16 slot, with "Above 4G Decoding" on in the BIOS
-- P2P: the two cards must be able to reach each other's memory directly. `nvidia-smi topo -p2p r` should say `OK` between them. On a board with two CPUs, put both cards in slots of the same CPU.
+- P2P is recommended, not required: the engine is fastest when the two cards can reach each other's memory directly. `nvidia-smi topo -p2p r` should say `OK` between them. On a board with two CPUs, put both cards in slots of the same CPU.
 - Real airflow: these cards have no fans
 - Linux x86-64, 64 GB of RAM, about 40 GB of free disk
 - NVIDIA driver 580 (the last branch for this card) and CUDA 12.x (tested: 12.9; CUDA 13 can't build for the P100)
@@ -82,7 +82,7 @@ Everything we tried, with the numbers and the failures: `EXPERIMENTS.md`. The wh
 
 - This model file only: Qwen4-35B-A3B UD-Q4_K_XL. Tested with Unsloth's UD-Q4_K_XL file from before 28 December. The installer downloads that exact file.
 - One chat at a time, 64K tokens of context (256K with `--long`), no pictures
-- Tested only with P2P between the cards. Without it (`Q4E_XCHG=host`) the 404 settings can stop with illegal memory access errors. Until that is fixed, start with `--config DATA/profile-one.json`: Scream's own one-chat settings, slower.
+- Without P2P between the cards it is slower: 337 tokens per second on the 80 tasks instead of 467, prose 164 instead of 230, with the same answers word for word. Until 30 December it crashed there. Found and fixed by justinbukoski, confirmed by Neon-Pumpkin. Installed before that? Update and run `bash engine-q4e/build.sh` again.
 - Prose stays under 300 tokens per second
 - Long chats are slower: 284-293 on code behind 4K to 32K tokens, measured with a slightly older version
 

@@ -124,3 +124,15 @@ Both from Moez2705, who tested them first. Same two cards, 175 W a card, tempera
 - All 80 answers and the other texts are the same in every column, word for word. The copied file is right to the letter.
 - Three passwords hidden in 258K tokens: the first two came back in full. The answer was cut off by our own limit of 120 tokens inside the third, which had begun right. Moez2705 got all three back from 243K tokens.
 - The small drop from the second to the third column is within what single runs and warmer cards give.
+
+## 30 December: running without P2P
+
+The two-step output head (`qhead`) wrote into the other card's memory without asking whether it can. Without P2P the first request ended in an illegal memory access. Found and fixed by justinbukoski (pull request 3), confirmed on a second machine by Neon-Pumpkin. Two P100s, 175 W a card, temperature 0, 64K, one run of each; without P2P is `Q4E_XCHG=host`.
+
+| | 80 tasks, middle / top | at 404 or more | story |
+|---|---|---|---|
+| before the fix, P2P | 467 / 501 | 79 | 230 |
+| with the fix, P2P | 467 / 501 | 79 | 230 |
+| with the fix, no P2P | 337 / 361 | 0 | 164 |
+
+All 80 answers and the story are the same in the three runs, word for word.
