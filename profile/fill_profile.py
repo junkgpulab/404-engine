@@ -125,8 +125,8 @@ def display_cards(cards):
     return {int(c) for c in cards if c.strip().isdigit()} & on
 
 
-def other_cards(cards):
-    """The names of the listed cards that are not a Tesla P100 (none if nvidia-smi cannot be asked)."""
+def other_cards(cards, v100=False):
+    """The names of the listed cards that are not the build's card (Tesla P100, or Tesla V100 with --v100); none if nvidia-smi cannot be asked."""
     if not shutil.which("nvidia-smi"):
         return []
     try:
@@ -135,7 +135,8 @@ def other_cards(cards):
     except (OSError, subprocess.SubprocessError):
         return []
     names = dict(x.split(", ", 1) for x in out.splitlines() if ", " in x)
-    return [names[c] for c in (c.strip() for c in cards) if c in names and "P100" not in names[c]]
+    known = "V100" if v100 else "P100"
+    return [names[c] for c in (c.strip() for c in cards) if c in names and known not in names[c]]
 
 
 def writing_before_30_dec(cfg, one_chat):
@@ -188,6 +189,7 @@ def main():
     ap.add_argument("--p5000", action="store_true",
                     help="two Quadro P5000 (sm_61): FNX_PF_F16ACC=0 (GP104's FP16 runs at 1/64 of its FP32 rate), --lookup 3 and "
                          "FNX_READ_WINDOWS=32 (windows over four rows cost more than they pay)")
+    ap.add_argument("--v100", action="store_true", help="two Tesla V100 32GB (sm_70): profile for the V100 build")
     ap.add_argument("--q4e-pf-dp4a", type=int, choices=[0, 1, 2], default=0,
                     help="with --engine q4e --p5000: Q4E_PF_DP4A (default 0, off, lossy against the f32 prompt path). 2: the "
                          "experts' 32-token prompt products on int8 activations and native DP4A, Dense8/HcUp stay f32 "
@@ -227,6 +229,10 @@ def main():
         sys.exit("--one-chat: with --engine q4e only")
     if a.q4e_pf_dp4a and not (a.engine == "q4e" and a.p5000):
         sys.exit("--q4e-pf-dp4a: with --engine q4e and --p5000 only (the sm_61 P5000 build's Q4E_PF_DP4A)")
+    if a.v100 and a.p5000:
+        sys.exit("--v100 and --p5000 are different cards")
+    if a.v100 and a.engine != "q4e":
+        sys.exit("--v100: with --engine q4e only")
     if a.engine == "q4e":   # Qwen4-35B-A3B on q4e: its own template and build (pictures: the same encoder, --vision)
         if a.model != "qwen4_35b":
             sys.exit("--engine q4e: only with --model qwen4_35b")
@@ -234,7 +240,7 @@ def main():
         if a.quant == "q5_k_xl":   # one conversation anyway: the four-chat template without its extra slots (below)
             template = "qwen4-35b-q4e-768k.template.json"
         if not a.exe:
-            a.exe = str(RELEASE / "engine-q4e" / ("build-p5000" if a.p5000 else "build") / "q4e")
+            a.exe = str(RELEASE / "engine-q4e" / ("build-v100" if a.v100 else "build-p5000" if a.p5000 else "build") / "q4e")
     if a.quant != "q4_k_xl" and a.engine != "q4e":
         sys.exit("--quant: with --model qwen4_35b on --engine q4e only")
     if a.model == "qwen4_35b":
@@ -262,12 +268,13 @@ def main():
 
     cfg = fill(json.loads(Path(a.template or HERE / template).read_text(encoding="utf-8")))
     if a.engine == "q4e" and not a.template:
-        others = other_cards(cards)
+        others = other_cards(cards, a.v100)
         if a.p5000 or others or a.quant in ("q3_k_xl", "q5_k_xl"):
             writing_before_30_dec(cfg, "-one." in template)
             if others and not a.p5000:
+                cards_for = "two Tesla V100 32GB" if a.v100 else "two Tesla P100"
                 print(f"fill_profile: {', '.join(sorted(set(others)))}: written with the settings from before 30 Dec 2026 "
-                      "(the new writing kernels are checked on two Tesla P100 only)", file=sys.stderr)
+                      f"(the new writing kernels are for {cards_for} only)", file=sys.stderr)
     if a.engine == "q4e" and a.quant != "q4_k_xl":
         name, cfg["model_name"] = QWEN4_QUANTS[a.quant]
         files = [name.format(i) for i in (1, 2)]

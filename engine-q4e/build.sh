@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# engine-q4e/build.sh [--p5000]: q4e, our own engine for Qwen4-35B-A3B on two Tesla P100s. Two CUDA files (src/q4e.cu with its
+# engine-q4e/build.sh [--p5000|--v100]: q4e, our own engine for Qwen4-35B-A3B on two Tesla P100s, V100s or Quadro P5000s. Two CUDA files (src/q4e.cu with its
 # headers, src/q4e_d2.cu) and two plain C++ files; no CMake, no third-party code.
 #
 #   bash engine-q4e/build.sh                          # nvcc from PATH, host compiler according to the toolkit
 #   CUDA=/usr/local/cuda-12.4 bash engine-q4e/build.sh
 #   BENCH=1 bash engine-q4e/build.sh                  # also the chunked-read bench (build/pf_bench)
+#   bash engine-q4e/build.sh --v100                   # two Tesla V100 32GB (sm_70), build-v100/q4e
 #   bash engine-q4e/build.sh --p5000                  # two Quadro P5000 (sm_61), build-p5000/q4e
 #   F16=1 bash engine-q4e/build.sh --p5000            # comparison build: the P100's f16 prompt path on sm_61, build-f16/
 #   ARCH=sm_52 CUBLAS=1 bash engine-q4e/build.sh      # f32 builds only: the read's dense products through cuBLAS when
 #                                                     # Q4E_PF_CUBLAS=1 is set (not the same bits; docs/Q4E.md, M40 section)
+#
+# --v100: the same sources for two Tesla V100 32GB (sm_70) into build-v100/. The kernels are compiled for sm_70
+# with the P100 kernel paths (-DQ4E_ARCH=60); the DFlash 2 drafter is left out (-DQ4E_NO_D2).
 #
 # --p5000: the same sources for two Quadro P5000 (sm_61, docs/Q4E.md#two-quadro-p5000-16-gb) into build-p5000/. GP104's FP16
 # arithmetic runs at 1/64 of f32, so the prompt path's tiles and products are f32 there (k_gemm32); the decode windows were f32
@@ -19,7 +23,7 @@
 # read's product k_gemm3 (the same instructions, other register numbers; read back and compared). +2.5 % reading at 125 W, a few minutes
 # more the first time (the plans are kept in ~/.cache/sassfix). Q4E_SASSFIX=0, or no python3: plain nvcc.
 #
-# Output: engine-q4e/build/q4e (--p5000: engine-q4e/build-p5000/q4e). src/q4e.cu is one large translation unit (every window size
+# Output: engine-q4e/build/q4e (--v100: build-v100/q4e; --p5000: build-p5000/q4e). src/q4e.cu is one large translation unit (every window size
 # has its own kernels and graphs): it compiles in 6-10 minutes on one core and takes ~3 GB of RAM. Never build beside a loaded
 # engine on a machine that is short of RAM.
 set -euo pipefail
@@ -28,15 +32,24 @@ ROOT=$(cd "$HERE/.." && pwd)
 say() { echo "q4e build: $*"; }
 die() { echo "q4e build: $*" >&2; exit 1; }
 P5000=0
-case "${1:-}" in
-  --p5000) P5000=1 ;;
-  "") ;;
-  *) die "unknown option '$1' (the only one is --p5000)" ;;
-esac
+V100=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --p5000) P5000=1 ;;
+    --v100) V100=1 ;;
+    *) die "unknown option '$1' (the only ones are --p5000 and --v100)" ;;
+  esac
+  shift
+done
+[ "$P5000$V100" != 11 ] || die "--v100 and --p5000 are different cards"
 ARCH=${ARCH:-sm_60}
 if [ "$P5000" = 1 ]; then
   [ "$ARCH" = sm_60 ] || [ "$ARCH" = sm_61 ] || die "ARCH=$ARCH: sm_60 or sm_61"
   ARCH=sm_61
+fi
+if [ "$V100" = 1 ]; then
+  [ "$ARCH" = sm_60 ] || [ "$ARCH" = sm_70 ] || die "ARCH=$ARCH: sm_60 or sm_70"
+  ARCH=sm_70
 fi
 QARCH=60
 [ "$ARCH" = sm_61 ] && QARCH=61
@@ -48,6 +61,7 @@ say "nvcc $CUDA_VER ($NVCC), host compiler $("$HOSTCXX" -dumpfullversion 2>/dev/
 
 if [ "$P5000" = 1 ]; then
   if [ "$F16" = 1 ]; then B=${B:-$HERE/build-f16}; else B=${B:-$HERE/build-p5000}; fi
+elif [ "$V100" = 1 ]; then B=${B:-$HERE/build-v100}
 else B=${B:-$HERE/build}; fi
 mkdir -p "$B"
 # ARCH=sm_61: Titan Xp and other GP102 cards (Q4E_TITAN: docs/Q4E.md, "Titan Xp"); Q4E_NVFLAGS: more nvcc flags.

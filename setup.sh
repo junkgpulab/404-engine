@@ -14,7 +14,8 @@
 #   --no-pictures    leaves out the picture part: no projector download (0.9 GB) and no picture encoder to build
 #   --models DIR     the model files somewhere else (for example already downloaded); missing ones are downloaded there
 #   --strata DIR     an existing Strata checkout at v0.2.9 instead of DATA/strata-v0.2.9
-#   --gpu A,B        the two P100 as nvidia-smi numbers them; default: the two there are, or with more the pair on two CPUs
+#   --gpu A,B        the two P100 or V100 as nvidia-smi numbers them; default: the two there are, or with more the pair on two CPUs
+#   --v100           two Tesla V100 32GB (sm_70): uses engine-q4e/build-v100/q4e
 #
 # This is Scream-P100's setup.sh, held to the one model, engine and pair of cards that 404 Engine is made for. The steps for
 # Scream's other models are still in the code below but cannot be chosen here.
@@ -77,10 +78,10 @@ declare -A SHA=([${IQ3_S[0]}]=4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb8
                 [$MMPROJ]=b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0
                 [$QWEN4_MMPROJ]=3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6)
 
-[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--check] [--no-pictures] [--models DIR] [--strata DIR] [--gpu A,B]"
+[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--check] [--no-pictures] [--models DIR] [--strata DIR] [--gpu A,B] [--v100]"
 DATA=$1
 shift
-MODEL=qwen4_35b ENGINE=q4e QUANT=q4_k_xl MODELS='' STRATA='' PICTURES=1 PICTURES_GPU=0 CPU_EXPERTS=0 PRIOR=0 RAM=96 RAM_SET=0 CODER=0 FAST=0 CHECK=0 GPU='' P5000=0
+MODEL=qwen4_35b ENGINE=q4e QUANT=q4_k_xl MODELS='' STRATA='' PICTURES=1 PICTURES_GPU=0 CPU_EXPERTS=0 PRIOR=0 RAM=96 RAM_SET=0 CODER=0 FAST=0 CHECK=0 GPU='' P5000=0 V100=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL=${2:?--model iq3_s, q4_k_xl, edge0 or qwen4_35b}
@@ -100,12 +101,13 @@ while [ $# -gt 0 ]; do
     --gpu) GPU=${2:?--gpu A,B}; echo "$GPU" | grep -Eq '^[0-9]+,[0-9]+$' && [ "${GPU%,*}" != "${GPU#*,}" ] ||
              die "--gpu: two different card numbers as nvidia-smi shows them, e.g. 1,2"; shift 2 ;;
     --p5000) P5000=1; shift ;;
+    --v100) V100=1; shift ;;
     --check) CHECK=1; shift ;;
     *) die "unknown option $1" ;;
   esac
 done
-[ "$MODEL/$ENGINE/$QUANT/$P5000" = qwen4_35b/q4e/q4_k_xl/0 ] ||
-  die "404 Engine runs Qwen4-35B-A3B UD-Q4_K_XL on two Tesla P100 only; for other models and cards: https://github.com/Megla123/Scream-P100"
+[ "$MODEL/$ENGINE/$QUANT" = qwen4_35b/q4e/q4_k_xl ] && [ "$P5000" = 0 ] ||
+  die "404 Engine runs Qwen4-35B-A3B UD-Q4_K_XL on two Tesla P100 or V100 cards only; for other models and cards: https://github.com/Megla123/Scream-P100"
 [ "$RAM" != 64 ] || [ "$MODEL" != edge0 ] || die "--ram 64: not with Edge0 (its profile needs 96 GB); the IQ3_S file or the UD-Q4_K_XL"
 [ "$RAM" != 64 ] || [ "$FAST" = 0 ] || die "--ram 64: the exact UD-Q4_K_XL only; the fast profile below 96 GB is --ram 32 (it runs on 64 GB too)"
 [ "$RAM" != 32 ] || { [ "$MODEL" = q4_k_xl ] && [ "$CODER$FAST" != 00 ]; } ||
@@ -136,7 +138,9 @@ STRATA=$(abspath "${STRATA:-$DATA/strata-v0.2.9}")
 PREP=$DATA/prep
 EXE=$HERE/build/split/strata-split-2
 BUILD_CMD="bash build.sh"
-if [ "$P5000" = 1 ] && [ "$ENGINE" = q4e ]; then   # q4e on two Quadro P5000 (sm_61)
+if [ "$V100" = 1 ]; then   # q4e on two Tesla V100 32GB (sm_70)
+  EXE=$HERE/engine-q4e/build-v100/q4e; BUILD_CMD="bash engine-q4e/build.sh --v100"
+elif [ "$P5000" = 1 ] && [ "$ENGINE" = q4e ]; then   # q4e on two Quadro P5000 (sm_61)
   EXE=$HERE/engine-q4e/build-p5000/q4e; BUILD_CMD="bash engine-q4e/build.sh --p5000"
 elif [ "$P5000" = 1 ]; then   # two Quadro P5000 (sm_61)
   EXE=$HERE/build-p5000/split/strata-split-2; BUILD_CMD="bash build.sh --p5000"
@@ -219,6 +223,7 @@ GPU_LIST=0,1
 CARDNAME="Tesla P100"
 CARDRE="P100"
 [ "$P5000" = 0 ] || { CARDNAME="Quadro P5000"; CARDRE="P5000"; }
+[ "$V100" = 0 ] || { CARDNAME="Tesla V100"; CARDRE="V100"; }
 if [ -n "$GPU" ]; then
   GPU_LIST=$GPU
   ok "two $CARDNAME: cards $GPU_LIST (--gpu)"
@@ -469,8 +474,9 @@ else
     native=(-DSTRATA_PORTABLE=OFF)
     say "this CPU has no AVX2: the picture encoder is built for it (STRATA_PORTABLE=OFF)"
   fi
+  vision_arch=60; [ "$V100" = 1 ] && vision_arch=70
   cmake -S "$STRATA/tools/vision" -B "$STRATA/build-vision" -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$GG" \
-    -DSTRATA_VISION_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=60 -DCMAKE_CUDA_COMPILER="$NVCC" \
+    -DSTRATA_VISION_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$vision_arch -DCMAKE_CUDA_COMPILER="$NVCC" \
     -DCMAKE_CUDA_HOST_COMPILER="$HOSTCXX" -DCMAKE_C_COMPILER="$HOSTCC" -DCMAKE_CXX_COMPILER="$HOSTCXX" ${native[@]+"${native[@]}"}
   nice -n 10 cmake --build "$STRATA/build-vision" --target strata-vision -j "${JOBS:-6}"
   [ -x "$VISION" ] || die "the build gave no $VISION"
@@ -495,6 +501,7 @@ else
   [ "$PICTURES" = 1 ] && vis=(--vision-exe "$VISION")
   p5=()
   [ "$P5000" = 1 ] && p5=(--p5000)
+  [ "$V100" = 1 ] && p5+=(--v100)
   [ "$PICTURES_GPU" = 1 ] && vis+=(--pictures-gpu)
   [ "$CPU_EXPERTS" = 1 ] && vis+=(--cpu-experts)
   coder=()

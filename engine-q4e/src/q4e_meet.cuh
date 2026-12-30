@@ -10,9 +10,9 @@ __device__ __forceinline__ float h2f(uint32_t u) { return __half22float2(*(const
 __device__ unsigned g_st[56][20][24];
 __device__ __forceinline__ unsigned st_clock() { unsigned c; asm volatile("mov.u32 %0, %%clock;" : "=r"(c)); return c; }
 __device__ __forceinline__ unsigned st_timer() { unsigned c; asm volatile("mov.u32 %0, %%globaltimer_lo;" : "=r"(c)); return c; }
-#define Q4E_ST(i) do { __syncwarp(); if ((threadIdx.x & 31) == 0) ((volatile unsigned*) g_st[blockIdx.y * gridDim.x + blockIdx.x][threadIdx.x >> 5])[i] = st_clock(); __syncwarp(); } while (0)
+#define Q4E_ST(i) do { __syncwarp(); if ((threadIdx.x & 31) == 0 && (blockIdx.y * gridDim.x + blockIdx.x) < 56u) ((volatile unsigned*) g_st[blockIdx.y * gridDim.x + blockIdx.x][threadIdx.x >> 5])[i] = st_clock(); __syncwarp(); } while (0)
 // at a kernel's end: the SM's clock at a step of the card's own timer (ns), so all SMs' stamps can be put on one clock. (An SM's clock stands still while the SM is empty)
-#define Q4E_ST_SYNC() do { if (threadIdx.x == 0) { const unsigned t0 = st_timer(); unsigned t, c; do { t = st_timer(), c = st_clock(); } while (t == t0); \
+#define Q4E_ST_SYNC() do { if (threadIdx.x == 0 && (blockIdx.y * gridDim.x + blockIdx.x) < 56u) { const unsigned t0 = st_timer(); unsigned t, c; do { t = st_timer(), c = st_clock(); } while (t == t0); \
     volatile unsigned* const st_p = (volatile unsigned*) g_st[blockIdx.y * gridDim.x + blockIdx.x][0]; st_p[22] = t, st_p[23] = c; } } while (0)
 #else
 #define Q4E_ST(i) ((void) 0)
