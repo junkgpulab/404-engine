@@ -4,7 +4,7 @@
 
 Made by Junk GPU Lab. [Watch how it was built](https://www.youtube.com/watch?v=q1N5hxv9Bo0) · [More tests on old GPUs](https://www.youtube.com/@junkgpulab)
 
-> **This needs two Tesla P100 16 GB cards. It does not run on anything else.** Two P40s? [Scream](https://github.com/Megla123/Scream-P100) has a build for your cards.
+> **This needs two Tesla P100 16 GB cards or two Tesla V100 32 GB cards. It does not run on anything else.** Two P40s? [Scream](https://github.com/Megla123/Scream-P100) has a build for your cards.
 
 404 Engine is the Q4E engine of [Scream-P100](https://github.com/Megla123/Scream-P100) with its writing part rewritten for the P100. The model file stays the same, and so do the answers: at temperature 0 all 80 test answers match the original engine word for word.
 
@@ -43,11 +43,11 @@ The same 80 tasks on the same two cards: llama.cpp 45 (standard settings, 28 Dec
 
 ## What you need
 
-- Two Tesla P100 16 GB (PCIe), each ideally in a PCIe 3.0 x16 slot, with "Above 4G Decoding" on in the BIOS
+- Two Tesla P100 16 GB (PCIe), each ideally in a PCIe 3.0 x16 slot, with "Above 4G Decoding" on in the BIOS; or two Tesla V100 32 GB PCIe for the V100 build
 - P2P is recommended, not required: the engine is fastest when the two cards can reach each other's memory directly. `nvidia-smi topo -p2p r` should say `OK` between them. On a board with two CPUs, put both cards in slots of the same CPU.
 - Real airflow: these cards have no fans
 - Linux x86-64, 64 GB of RAM, about 45 GB of free disk
-- NVIDIA driver 580 (the last branch for this card) and CUDA 12.x (tested: 12.9; CUDA 13 can't build for the P100)
+- NVIDIA driver 580 (tested on both P100 and V100) and CUDA 12.x (tested: 12.9; CUDA 13 can't build for the P100/V100)
 - gcc (tested: 13.3), CMake 3.22+, git, Python 3.10+
 
 ## Install
@@ -56,6 +56,16 @@ The same 80 tasks on the same two cards: llama.cpp 45 (standard settings, 28 Dec
 bash check.sh                                    # checks cards, driver, CUDA, memory; stops if something is missing
 bash engine-q4e/build.sh                         # builds the engine
 bash setup.sh /data/qwen4-35b                    # downloads the server and the model (37 GB), builds the picture part
+python3 profile404.py /data/qwen4-35b            # writes the 404 Engine settings
+bash run.sh /data/qwen4-35b --config /data/qwen4-35b/profile-404.json
+```
+
+### Tesla V100 32 GB
+
+```bash
+bash check.sh                                    # checks cards, driver, CUDA, memory
+bash engine-q4e/build.sh --v100                  # builds the engine for sm_70 into build-v100/
+bash setup.sh /data/qwen4-35b --v100             # downloads the server and the model (37 GB), builds the picture part
 python3 profile404.py /data/qwen4-35b            # writes the 404 Engine settings
 bash run.sh /data/qwen4-35b --config /data/qwen4-35b/profile-404.json
 ```

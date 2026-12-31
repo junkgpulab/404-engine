@@ -40,7 +40,7 @@ __device__ __forceinline__ unsigned rc_at(const void* p) {
 template <int OFF>
 __device__ __forceinline__ float4 rc_s4(unsigned a) {
     float4 v;
-    asm volatile("ld.volatile.shared.v4.f32 {%0, %1, %2, %3}, [%4 + %5];" : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "r"(a), "n"(OFF));
+    asm volatile("ld.volatile.shared.v4.f32 {%0, %1, %2, %3}, [%4 + %5];" : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "r"(a), "n"(OFF) : "memory");
     return v;
 }
 // two numbers a thread that another warp puts to a: looks until all have come, and leaves the place empty
@@ -48,8 +48,9 @@ __device__ __forceinline__ float2 rc_take(unsigned a) {
     unsigned x, y, go;
 #pragma unroll 1
     do {
-        asm volatile("ld.volatile.shared.v2.u32 {%0, %1}, [%2];" : "=r"(x), "=r"(y) : "r"(a));
-        asm volatile("{\n\t.reg .pred p, q;\n\t.reg .u32 m;\n\tmax.u32 m, %1, %2;\n\tsetp.eq.u32 p, m, 0xFFFFFFFF;\n\tvote.any.pred q, p;\n\tselp.u32 %0, 1, 0, q;\n\t}" : "=r"(go) : "r"(x), "r"(y));
+        asm volatile("ld.volatile.shared.v2.u32 {%0, %1}, [%2];" : "=r"(x), "=r"(y) : "r"(a) : "memory");
+        // vote.any.pred is Pascal-and-earlier PTX; Volta requires vote.sync (__any_sync emits it per arch)
+        go = __any_sync(0xffffffffu, (x > y ? x : y) == 0xFFFFFFFFu);
     } while (go);
     asm volatile("st.volatile.shared.v2.u32 [%0], {%1, %1};" :: "r"(a), "r"(XNONE) : "memory");
     return make_float2(__uint_as_float(x), __uint_as_float(y));
@@ -60,13 +61,25 @@ __device__ __forceinline__ void rc_till(unsigned a) {
     unsigned x, y, z, w, go;
 #pragma unroll 1
     for (unsigned n = 0;; ++n) {
-        asm volatile("ld.volatile.shared.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(x), "=r"(y), "=r"(z), "=r"(w) : "r"(a));
-        asm volatile("{\n\t.reg .pred p, q;\n\t.reg .b32 m;\n\tand.b32 m, %1, %2;\n\tand.b32 m, m, %3;\n\tand.b32 m, m, %4;\n\tsetp.eq.u32 p, m, 0;\n\tvote.any.pred q, p;\n\tselp.u32 %0, 1, 0, q;\n\t}" : "=r"(go) : "r"(x), "r"(y), "r"(z), "r"(w) : "memory");
+        asm volatile("ld.volatile.shared.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(x), "=r"(y), "=r"(z), "=r"(w) : "r"(a) : "memory");
+        go = __any_sync(0xffffffffu, (x & y & z & w) == 0u);
         if (!go) break;
         if (n == FLOW_TRIES) __trap();
     }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+    __threadfence_block();   // acquire: the loads after this wait see what the publishing warp wrote
+#endif
 }
-__device__ __forceinline__ void rc_set(unsigned* p) { asm volatile("st.volatile.shared.u32 [%0], %1;" :: "r"(rc_at(p)), "r"(1) : "memory"); }
+// Publication ordering: the value a warp puts to a goes with the data it wrote in shared memory.
+// Render the warp's lanes together and fence the block before the flag store (Volta has an
+// independent thread scheduler; volatile alone does not order cross-warp publication).
+__device__ __forceinline__ void rc_set(unsigned* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+    __syncwarp();
+    __threadfence_block();
+#endif
+    asm volatile("st.volatile.shared.u32 [%0], %1;" :: "r"(rc_at(p)), "r"(1) : "memory");
+}
 // four numbers a thread, looked for until all have come
 template <int WAIT>
 __device__ __forceinline__ void rc_look(const float* p, float (&v)[4]) {
@@ -74,10 +87,10 @@ __device__ __forceinline__ void rc_look(const float* p, float (&v)[4]) {
 #pragma unroll 1
     for (unsigned n = 0;; ++n) {
         unsigned u[4];
-        asm volatile("ld.volatile.shared.u32 %0, [%1];" : "=r"(u[0]) : "r"(a));
-        asm volatile("ld.volatile.shared.u32 %0, [%1 + 128];" : "=r"(u[1]) : "r"(a));
-        asm volatile("ld.volatile.shared.u32 %0, [%1 + 256];" : "=r"(u[2]) : "r"(a));
-        asm volatile("ld.volatile.shared.u32 %0, [%1 + 384];" : "=r"(u[3]) : "r"(a));
+        asm volatile("ld.volatile.shared.u32 %0, [%1];" : "=r"(u[0]) : "r"(a) : "memory");
+        asm volatile("ld.volatile.shared.u32 %0, [%1 + 128];" : "=r"(u[1]) : "r"(a) : "memory");
+        asm volatile("ld.volatile.shared.u32 %0, [%1 + 256];" : "=r"(u[2]) : "r"(a) : "memory");
+        asm volatile("ld.volatile.shared.u32 %0, [%1 + 384];" : "=r"(u[3]) : "r"(a) : "memory");
         if (__all_sync(0xffffffffu, u[0] != XNONE && u[1] != XNONE && u[2] != XNONE && u[3] != XNONE)) {
 #pragma unroll
             for (int i = 0; i < 4; ++i) v[i] = __uint_as_float(u[i]);
