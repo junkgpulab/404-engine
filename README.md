@@ -62,6 +62,8 @@ bash run.sh /data/qwen4-35b --config /data/qwen4-35b/profile-404.json
 
 ### Tesla V100 32 GB
 
+V100 support was built and tested by [justinbukoski](https://github.com/justinbukoski): 416 tok/s in the middle, 468 at the top, on two 32 GB cards with the ThinkingCap version of Qwen 4. I don't have V100s, so I can't test it myself.
+
 ```bash
 bash check.sh                                    # checks cards, driver, CUDA, memory
 bash engine-q4e/build.sh --v100                  # builds the engine for sm_70 into build-v100/
