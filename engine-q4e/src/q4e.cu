@@ -2707,7 +2707,8 @@ struct Engine {
     // (~33 MB a card), so a request that shares only the start of a long conversation reads on from the last one before it differs
     struct HostCkpt {
         int pos = 0;
-        float* h[2] = {};
+        int split = 0;                 // the shared start it was taken for (Split::id; 0: a read's own, slot 0's only)
+        std::shared_ptr<float> h[2];   // (a shared start's: shared with the parked conversations that start with it, Parked::ck)
     };
     std::vector<HostCkpt> hck;
     static int ckp_every() {
@@ -2715,17 +2716,20 @@ struct Engine {
         return v;
     }
     // queued on each card's stream: the states as they are when the stream gets there (after hist.size() tokens)
-    void save_hckpt() {
+    void save_hckpt(int split = 0) {
         settle();
         HostCkpt c;
         c.pos = (int) hist.size();
+        c.split = split;
         for (int i = 0; i < 2; ++i) {
             Card& kc = k[i];
             CK(cudaSetDevice(kc.dev));
             size_t n = 0;
             each_state(kc, [&](float*, size_t o, size_t m) { n = o + m; });
-            CK(cudaHostAlloc(&c.h[i], n * 4, cudaHostAllocPortable));
-            each_state(kc, [&](float* st, size_t o, size_t m) { CK(cudaMemcpyAsync(c.h[i] + o, st, m * 4, cudaMemcpyDeviceToHost, kc.st)); });
+            float* hp = nullptr;
+            CK(cudaHostAlloc(&hp, n * 4, cudaHostAllocPortable));
+            c.h[i] = std::shared_ptr<float>(hp, [](float* q) { cudaFreeHost(q); });
+            each_state(kc, [&](float* st, size_t o, size_t m) { CK(cudaMemcpyAsync(hp + o, st, m * 4, cudaMemcpyDeviceToHost, kc.st)); });
         }
         hck.push_back(c);
     }
@@ -2733,10 +2737,7 @@ struct Engine {
     void drop_hckpt(int p) {
         if (hck.empty() || hck.back().pos <= p) return;
         sync();
-        while (!hck.empty() && hck.back().pos > p) {
-            for (float* h : hck.back().h) CK(cudaFreeHost(h));
-            hck.pop_back();
-        }
+        while (!hck.empty() && hck.back().pos > p) hck.pop_back();
     }
     // the latest checkpoint at or before p, as load_best_ckpt would go back to it (0: none), without going there
     int best_ckpt(int p) const {
@@ -2758,7 +2759,7 @@ struct Engine {
             for (int i = 0; i < 2; ++i) {
                 Card& kc = k[i];
                 CK(cudaSetDevice(kc.dev));
-                each_state(kc, [&](float* st, size_t o, size_t m) { CK(cudaMemcpyAsync(st, hb->h[i] + o, m * 4, cudaMemcpyHostToDevice, kc.st)); });
+                each_state(kc, [&](float* st, size_t o, size_t m) { CK(cudaMemcpyAsync(st, hb->h[i].get() + o, m * 4, cudaMemcpyHostToDevice, kc.st)); });
             }
             hist.resize(best);
             cut_link(0, best);
@@ -4580,11 +4581,105 @@ struct Engine {
         bool keep = false;           // pin='s prefix itself (Strata): never thrown out to make room either, and no read clears it
         bool prompt = false;         // a prompt as read (park_slot at_ckpt), not a whole conversation
         std::vector<uint64_t> sums;  // Q4E_PARK_CHECK=1
+        std::vector<HostCkpt> ck;    // the checkpoints at the shared starts it begins with (splits): a prompt that shares only its start goes on from the last one before they part
     };
     static constexpr int PARK_LAG = 64;   // the MTP layer's rows follow the tokens (its last pairs wait for the next one): a conversation's last positions are copied once more when it has gone on
     ParkPool ppool;   // (before everything that holds pieces: they go back to it)
     ParkCopy pcopy;
     std::vector<Parked> park;
+    // ---- shared starts (1 Jan 2027, mrjohnk): several conversations with one long start and different turns after it (agents with
+    // one system prompt). None starts with all of another, so park_find does not help, and the start was read again whenever
+    // another chat had used slot 0. The engine finds them itself: a prompt that shares a long start with a conversation it does
+    // not go on from, further than anything it could go on from (batch_adopt), makes that start a split. The read that passes
+    // its end stops a chunk there and takes a host checkpoint (split_stops, as pin='s boundary), the conversations parked from
+    // slot 0 keep it (Parked::ck, one buffer for all of them), and the next prompt with that start brings back the first
+    // positions of any of them and the states from the checkpoint (unpark_part). The end is rounded down to SPLIT_GRAIN, so
+    // prompts that part a few tokens apart share one split. One conversation that only goes on makes no split and keeps
+    // nothing. A split no prompt has started from for Q4E_SPLIT_IDLE seconds is dropped and its checkpoint freed (split_sweep,
+    // before each prompt); at most SPLIT_MAX are kept, the longest unused goes first. ~33 MB a card each, page-locked
+    struct Split {
+        int id = 0;
+        std::vector<int> toks;
+        std::chrono::steady_clock::time_point used;
+    };
+    std::vector<Split> splits;
+    int split_seq = 0;
+    static constexpr int SPLIT_GRAIN = 256, SPLIT_MAX = 8;
+    static bool split_on() {
+        static const bool v = [] { const char* e = std::getenv("Q4E_SPLIT"); return !e || std::atoi(e) != 0; }();
+        return v;
+    }
+    static int split_min() {   // a split has to save the read of so many tokens
+        static const int v = [] { const char* e = std::getenv("Q4E_SPLIT_MIN"); return e ? std::max((int) SPLIT_GRAIN, std::atoi(e)) : 1024; }();
+        return v;
+    }
+    static int split_idle() {   // seconds (0: never dropped for its age)
+        static const int v = [] { const char* e = std::getenv("Q4E_SPLIT_IDLE"); return e ? std::atoi(e) : 1800; }();
+        return v;
+    }
+    void split_drop(size_t i, const char* why) {
+        const int id = splits[i].id;
+        sync();   // (a copy from or to its checkpoint may still be queued)
+        auto gone = [id](const HostCkpt& c) { return c.split == id; };
+        for (Parked& p : park) p.ck.erase(std::remove_if(p.ck.begin(), p.ck.end(), gone), p.ck.end());
+        hck.erase(std::remove_if(hck.begin(), hck.end(), gone), hck.end());
+        std::fprintf(stderr, "q4e: a shared start of %zu tokens %s: its checkpoint freed (%zu kept)\n", splits[i].toks.size(), why, splits.size() - 1);
+        splits.erase(splits.begin() + (long) i);
+    }
+    void split_sweep() {
+        const int idle = split_idle();
+        if (idle <= 0) return;
+        const auto now = std::chrono::steady_clock::now();
+        for (size_t i = splits.size(); i-- > 0;)
+            if (now - splits[i].used > std::chrono::seconds(idle)) split_drop(i, "not used for a while");
+    }
+    void split_used(int id) {
+        for (Split& s : splits)
+            if (s.id == id) s.used = std::chrono::steady_clock::now();
+    }
+    // ids[0..n) is a shared start from now on (or still is)
+    void split_note(const int* ids, int n) {
+        for (Split& s : splits)
+            if ((int) s.toks.size() == n && std::equal(s.toks.begin(), s.toks.end(), ids)) {
+                s.used = std::chrono::steady_clock::now();
+                return;
+            }
+        if ((int) splits.size() >= SPLIT_MAX) {
+            size_t old = 0;
+            for (size_t i = 1; i < splits.size(); ++i)
+                if (splits[i].used < splits[old].used) old = i;
+            split_drop(old, "the longest unused");
+        }
+        Split s;
+        s.id = ++split_seq;
+        s.toks.assign(ids, ids + n);
+        s.used = std::chrono::steady_clock::now();
+        splits.push_back(std::move(s));
+        std::fprintf(stderr, "q4e: a shared start of %d tokens: the read checkpoints there (%zu kept)\n", n, splits.size());
+    }
+    // the splits whose end the read of ids[0..n) at pos0 passes or ends at, and that slot 0 holds no checkpoint of: (end, id).
+    // The chunk that would cross one ends there, and the host checkpoint taken there is the split's
+    std::vector<std::pair<int, int>> split_stops(const int* ids, int n, int pos0) const {
+        std::vector<std::pair<int, int>> v;
+        for (const Split& s : splits) {
+            const int e = (int) s.toks.size();
+            if (e <= pos0 || e > pos0 + n || pos0 > (int) hist.size()) continue;
+            if (!std::equal(s.toks.begin(), s.toks.begin() + pos0, hist.begin()) || !std::equal(s.toks.begin() + pos0, s.toks.end(), ids)) continue;
+            bool have = false;
+            for (const auto& c : hck) have = have || (c.pos == e && c.split == s.id);
+            if (!have) v.emplace_back(e, s.id);
+        }
+        return v;
+    }
+    // the longest start ids[0..n) shares with a parked conversation
+    int park_shared(const int* ids, int n) const {
+        int best = 0;
+        for (const Parked& p : park) {
+            const int m = std::min((int) p.toks.size(), n);
+            best = std::max(best, (int) (std::mismatch(p.toks.begin(), p.toks.begin() + m, ids).first - p.toks.begin()));
+        }
+        return best;
+    }
     uint8_t* park_pool[2] = {};
     size_t park_state = 0;   // a conversation's recurrent states, bytes a card
     // slot s's rows 0 .. low - 1 are the ones in these pieces: its conversation as it was parked, or came back, last; it has only gone on since
@@ -4914,6 +5009,7 @@ struct Engine {
         for (Parked& p : park)
             if (p.toks == h) {
                 p.used = ++park_clock;
+                if (s == 0 && p.ck.empty()) p.ck = split_ckpts(npos);
                 return;
             }
         ParkPlan P = park_plan(s, npos);
@@ -4976,7 +5072,7 @@ struct Engine {
         p.rows = std::move(P.rows);
         while ((int) p.rows.size() < np) p.rows.push_back(ppool.take());
         while ((int) p.st.size() < ns) p.st.push_back(ppool.take());
-        const float* const ck[2] = {hstate ? hstate->h[0] : k[0].ck, hstate ? hstate->h[1] : k[1].ck};
+        const float* const ck[2] = {hstate ? hstate->h[0].get() : k[0].ck, hstate ? hstate->h[1].get() : k[1].ck};
         if (park_checks()) p.sums = park_sums(s, npos, at_ckpt || hstate ? ck : nullptr);
         park_rows(s, p.rows, P.from, npos, true, false, [](int) { return false; });
         park_states(s, p.st, true, at_ckpt || hstate ? ck : nullptr);
@@ -4985,6 +5081,7 @@ struct Engine {
         park_tops(p.rows, P.from, npos);
         ParkLink& L = park_link(s);
         if (npos >= L.low) L.rows = p.rows, L.low = npos;
+        if (s == 0 && !hstate) p.ck = split_ckpts(npos);
         park.push_back(std::move(p));
         std::fprintf(stderr, "q4e: slot %d's conversation (%d tokens%s, %.1f MB a card; %d copied) parked in %.1f ms; %zu parked, %.2f GB\n", s, npos,
                      at_ckpt ? ", its prompt" : (hstate ? ", pin='s prefix" : ""), park_bytes(npos) / 1e6, npos - P.from,
@@ -5020,6 +5117,60 @@ struct Engine {
         }
         len = 0;
         return -1;
+    }
+    // slot 0's checkpoints at shared starts, for the conversation parked from it (its first npos positions)
+    std::vector<HostCkpt> split_ckpts(int npos) const {
+        std::vector<HostCkpt> v;
+        for (const auto& c : hck)
+            if (c.split && c.pos <= npos) v.push_back(c);
+        return v;
+    }
+    // the parked conversation whose checkpoint at a shared start goes furthest into ids (text only), and that checkpoint's position (-1: none)
+    int park_find_part(const int* ids, int n, int& pos) const {
+        int best = -1;
+        pos = 0;
+        for (size_t i = 0; i < park.size(); ++i) {
+            const Parked& p = park[i];
+            if (p.ck.empty() || !p.geo.empty()) continue;
+            const int m = std::min((int) p.toks.size(), n);
+            const int c = (int) (std::mismatch(p.toks.begin(), p.toks.begin() + m, ids).first - p.toks.begin());
+            for (const auto& k1 : p.ck)
+                if (k1.pos <= c && k1.pos > pos && k1.pos + PARK_LAG <= (int) p.toks.size()) best = (int) i, pos = k1.pos;
+        }
+        return best;
+    }
+    // the first pos positions of parked conversation i into slot 0, the recurrent states from its checkpoint there
+    void unpark_part(int i, int pos) {
+        settle();
+        const auto t0 = std::chrono::steady_clock::now();
+        Parked& p = park[(size_t) i];
+        const HostCkpt* hb = nullptr;
+        for (const auto& c : p.ck)
+            if (c.pos == pos) hb = &c;
+        if (!hb || pos > (int) p.toks.size() || pos > scap(0)) throw std::runtime_error("q4e: no such checkpoint");
+        split_used(hb->split);
+        sync();
+        const bool ident = kv_tier && pos <= kv_cache;
+        park_rows(0, p.rows, 0, pos, false, ident, [](int) { return false; });   // (30 Dec: the pieces of its first pos positions; none taken as there already)
+        pcopy.wait();
+        for (auto& kc : k) {
+            CK(cudaSetDevice(kc.dev));
+            each_state(kc, [&](float* st, size_t at, size_t m) { CK(cudaMemcpyAsync(st, hb->h[kc.c].get() + at, m * 4, cudaMemcpyHostToDevice, kc.st)); });
+        }
+        sync();
+        if (kv_tier && !(ident && kv_reident_slot(0, pos, false))) kv_empty_slot(0);
+        sync();
+        std::vector<HostCkpt> keep;
+        for (const auto& c : p.ck)
+            if (c.pos <= pos) keep.push_back(c);
+        slot_hist(0).assign(p.toks.begin(), p.toks.begin() + pos);
+        set_slot_images(0, {});
+        adopted();
+        hck = std::move(keep);
+        p.used = ++park_clock;
+        park_link(0) = ParkLink{};   // (the slot shares no piece: its next parking copies all of it)
+        std::fprintf(stderr, "q4e: the first %d of a parked conversation's %zu tokens into slot 0 in %.1f ms\n", pos, p.toks.size(),
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
     // parked conversation i counts as used now: a park_slot before its unpark throws the others out first. park_slot moves the
     // indices (it erases the oldest), so the conversation is looked up again after it
@@ -5057,7 +5208,7 @@ struct Engine {
         sync();
         slot_hist(s) = p.toks;
         set_slot_images(s, p.geo);
-        if (s == 0) adopted();
+        if (s == 0) adopted(), hck = p.ck;
         p.used = ++park_clock;
         plink[(size_t) s].rows = p.rows, plink[(size_t) s].low = npos;
         park_check(s, p, ident);
@@ -6381,6 +6532,7 @@ class Served : public ServeEngine {
     // conversation after their request ends, for this
     void batch_adopt(const int* ids, int n) override {
         if (es.empty()) es.assign(en.nslot, -1), owner.assign(en.nslot, -1);
+        en.split_sweep();   // (the shared starts no prompt has started from for a while: their checkpoints freed)
         if (owner[0] >= 0) return;
         auto common = [&](const std::vector<int>& h) {
             int s = 0;
@@ -6406,6 +6558,36 @@ class Served : public ServeEngine {
         int plen = 0;
         int pi = en.park_find(ids, n - 1, plen);
         bool from_park = pi >= 0 && plen > (best >= 0 ? bl : keep + 64);
+        if (pimg.empty() && Engine::split_on()) {   // shared starts (Engine::Split), text only
+            // a parked conversation that shares more of the prompt up to a shared start's checkpoint than anything above keeps
+            const int other = std::max(keep, std::max(best >= 0 ? bl : 0, from_park ? plen : 0));
+            int ppos = 0;
+            int pp = en.park_find_part(ids, n - 1, ppos);
+            const bool part = pp >= 0 && ppos > other + 64;
+            // a new one: the prompt shares a start with a conversation it does not go on from (slot 0's, another slot's, a parked
+            // one), Q4E_SPLIT_MIN tokens or more further than anything it can go on from. The read below passes its end and
+            // checkpoints there (split_stops); this prompt is still read from where it would have been
+            int sh = std::max(upto, en.park_shared(ids, n - 1));
+            for (int k = 1; k < en.nslot; ++k) sh = std::max(sh, std::min(common(en.slot_hist(k)), n - 1));
+            sh -= sh % Engine::SPLIT_GRAIN;
+            if (sh - std::max(other, part ? ppos : 0) >= Engine::split_min()) en.split_note(ids, sh);
+            if (part) {
+                if (own < (int) en.hist.size()) {
+                    en.park_touch(pp);
+                    en.park_slot(0);
+                    pp = en.park_find_part(ids, n - 1, ppos);
+                }
+                if (pp >= 0) {
+                    en.unpark_part(pp, ppos);
+                    pend.on = false;
+                    d0 = -1;
+                    mout_gone();
+                    if (!sd0.empty()) sd0[0] = -1;
+                    std::fprintf(stderr, "q4e serve: the first %d tokens of a parked conversation into slot 0 for the next prompt\n", ppos);
+                    return;
+                }
+            }
+        }
         if (best < 0 && !from_park) {
             if (own < (int) en.hist.size()) en.park_slot(0, false, soft);   // the read keeps only the shared start of slot 0's conversation
             return;

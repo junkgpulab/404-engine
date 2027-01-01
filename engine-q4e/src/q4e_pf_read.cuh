@@ -1609,14 +1609,21 @@ struct Reader {
         // pin='s prefix end inside this read (pin=): the chunk that would cross it ends there and a host checkpoint is
         // taken there (Strata's checkpoint at the boundary); -1: this read does not pass it
         const int pe = en.pin_boundary(ids, n, pos0);
+        // a shared start's end inside this read (Engine::Split): the same, and the checkpoint there is the split's
+        const auto splits = en.split_stops(ids, n, pos0);
         for (int i = 0; i < n;) {
             int T = std::min(TM, n - i);
             if (pe > 0 && pos0 + i < pe && pe < pos0 + i + T) T = pe - (pos0 + i);
+            int sid = 0;
+            for (const auto& sp : splits)
+                if (pos0 + i < sp.first && sp.first < pos0 + i + T) T = sp.first - (pos0 + i);
+            for (const auto& sp : splits)
+                if (sp.first == pos0 + i + T) sid = sp.second;
             const int s = nchunk & 1;
             chunk(ids + i, T, pos0 + i);
             const int ce = Engine::ckp_every();   // a host checkpoint at the chunk that crosses a multiple of ce positions,
-            if ((pe > 0 && pos0 + i + T == pe) || (ce > 0 && (pos0 + i + T) / ce > (pos0 + i) / ce))   // or at pin='s boundary
-                en.save_hckpt();
+            if (sid || (pe > 0 && pos0 + i + T == pe) || (ce > 0 && (pos0 + i + T) / ce > (pos0 + i) / ce))   // or at pin='s boundary, or a shared start's
+                en.save_hckpt(sid);
             collect();
             i += T;
             if (prev >= 0) {
