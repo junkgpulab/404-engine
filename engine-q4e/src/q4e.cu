@@ -3352,6 +3352,15 @@ struct Engine {
             k_w_get<<<1, 1024, 0, kc.st>>>(kc.w_part, kc.r_slot, kc.r_flag, kc.cnt, kc.w_full, kc.c, kc.d_T);
         }
         mark(kc, "w_xchg");
+        // On a host link the preceding exchange has already summed both
+        // partials in w_full. Defer the residual update to Mix5, which can
+        // then stage the next dense or router weights during the mixer.
+        if (!kc.x_fw && mixer_next && s_T >= 1 && s_T <= MIX5_T && !s_multi &&
+            !none && !skip("combine") && !skip("hc") && kc.f_none && kc.f_mix5 &&
+            nsm() == 56 && flow() && on("mix5") && on("hostmix")) {
+            s_joint[kc.c] = true;
+            return;
+        }
         // Q4E_ON=cb: the combine inside the next mixer (k_hcA / k_hcB <CB>, the same bits; 4 Dec: slower, every k_hcA block makes
         // its stream's combine: T = 5 21.6 against 20.4 ms)
         if (mixer_next && s_T && s_T <= TG && !none && !skip("combine") && !skip("hc") && on("cb")) {
@@ -3395,6 +3404,22 @@ struct Engine {
     }
     // dn / rn: the step behind this mixer; true: it is in the mixer's launch (Q4E_ON=leap), nothing is left of it to launch
     static bool w_hc_mix(const Card& kc, const float* norm, const Mat& di, const Mat& up, const DenseNext* dn = nullptr, const RouteNext* rn = nullptr) {
+        if (s_joint[kc.c] && !kc.x_fw) {
+            s_joint[kc.c] = false;
+            s_sent[kc.c] = false;
+            // w_full is a private, fully populated input on this stream.
+            // Mix5 uses (0 + w_full) and has no peer output. It may clear
+            // w_full on completion; the next exchange overwrites every row.
+            if (di.q8 && up.q8 && di.nrows <= 260) {
+                const JointCall j{kc.w_res, norm, kc.w_sqp, EPS, di.q8, di.q8d, di.nrows, kc.w_lip, kc.w_li, up.q8, up.q8d, kc.w_mixed,
+                                  kc.f_none, nullptr, reinterpret_cast<unsigned*>(kc.w_full), kc.c, kc.d_jb, false,
+                                  kc.f_lip, kc.f_rsm, kc.f_mix5};
+                if (dn && !off("hostdense") && leap_dense(s_T, j, *dn, kc.st)) return true;
+                if (rn && !off("hostroute") && leap_route(s_T, j, *rn, kc.st)) return true;
+                if (leap_mix(s_T, j, kc.st)) return false;
+            }
+            k_w_combine<<<dim3(D / 256, tg()), 256, 0, kc.st>>>(kc.w_res, kc.w_full, kc.w_li, kc.w_sqp, kc.d_T);
+        }
         if (s_joint[kc.c]) {
             const bool sent = s_sent[kc.c];
             s_joint[kc.c] = false, s_sent[kc.c] = false;
