@@ -131,6 +131,7 @@ Everything we tried, with the numbers and the failures: `EXPERIMENTS.md`. The wh
 - 64K tokens of context in the normal setting (256K with `--long`)
 - Pictures: tested with single PNG pictures. The first look at a large picture takes seconds, because the processor does it
 - Without P2P between the cards it is slower: 337 tokens per second on the 80 tasks instead of 467, prose 164 instead of 230, with the same answers word for word. Until 30 December it crashed there. Found and fixed by justinbukoski, confirmed by Neon-Pumpkin. Installed before that? Update and run `bash engine-q4e/build.sh` again.
+- New, for cards without P2P: add `,hostmix` to the end of the `Q4E_ON` line in your profile file. On our two P100s with P2P switched off, that went from 337 to 388 tokens per second on the 80 tasks, and prose from 166 to 193, with the same answers word for word. Made by Zthomson1999.
 - Prose stays under 300 tokens per second
 - Long chats are slower: 284-293 on code behind 4K to 32K tokens, measured with a slightly older version
 
