@@ -622,6 +622,9 @@ the P100's kernels and bits.
 | `Q4E_TABLES_PIN` | 0 (M40: 1) | 1: that copy is page-locked, so the kernel cannot swap it out when RAM runs short ([below](#parked-conversations)); the same bits |
 | `Q4E_PARK_MIN` | 256 | shorter conversations are not parked |
 | `Q4E_PARK_PROMPT_MAX` | no limit (32768 before 30 Dec) | prompts of up to this many positions are parked as read |
+| `Q4E_SPLIT` | 1 | (1 Jan 2027) 0: no shared starts ([below](#a-shared-start-without-naming-it-1-jan-2027-mrjohnk-two-p100-12-gb)): a prompt that shares only its start with another conversation is read as before |
+| `Q4E_SPLIT_MIN` | 1024 | a shared start is made when it saves the read of this many tokens or more |
+| `Q4E_SPLIT_IDLE` | 1800 | seconds without a prompt starting from a shared start before its checkpoint is freed (0: kept until 8 others are newer) |
 | `Q4E_PARK_READ_CKPT` | 1 | (23 Dec) 0: a longer prompt slot 0 loses between its read and its first token is parked whole, as before, and read again whole ([below](#parked-conversations)) |
 | `Q4E_PICK_TOP` | 1 | (22 Dec) 0: a sampled or biased pick reads its whole row of logits on the host, as before, instead of the cards' candidates ([below](#sampled-replies-and-a-smaller-reader-22-dec-2026)); the same tokens |
 | `Q4E_FIX_DRAFTS` | 1 | (22 Dec) 0: after a sampled token other than the row's greedy one the MTP layer's pair is not read again with it, as before; the same tokens |
@@ -926,6 +929,29 @@ Through Strata's server it is `"strata_prefix": {"messages": 1}` (the first mess
 - **The pool has to hold it:** ~16 KB a token a card. In a pool with room for little more than the prefix, the other conversations are
   not parked (the log says so) and are read again.
 - **Requests without it** are parked and read as before.
+
+### A shared start without naming it (1 Jan 2027, mrjohnk, two P100 12 GB)
+
+Several agents with one long system prompt and different conversations after it: none of them starts with all of another's
+conversation, so a parked conversation did not help, and without `pin=` the shared start was read again whenever another chat had
+used slot 0 in between. The engine now finds such a start itself and switches this on and off by what it sees.
+
+- **One conversation keeps nothing.** A chat that only goes on makes no shared start, and nothing of this is allocated.
+- **A second chat with the same long start turns it on.** A prompt that shares its start with a conversation it does not go on from
+  (slot 0's, another slot's or a parked one), `Q4E_SPLIT_MIN` (1024) tokens or more past anything it could go on from, makes that
+  start a *shared start*, its end rounded down to 256 positions so that prompts which part a few tokens apart share one. That prompt
+  is still read as before, but its read stops a chunk at the shared start's end and takes one host checkpoint there, as `pin=` does
+  at its boundary. The conversations parked from slot 0 after that keep that one checkpoint between them (~33 MB a card of
+  page-locked memory, outside `Q4E_PARK_MIB`), whatever `Q4E_CKP_EVERY` is.
+- **The next prompt with that start** brings back the first positions of any parked conversation that has it, the recurrent states
+  from the checkpoint, and reads on from there: the second prompt pays the read, the third and later ones do not.
+- **Back to one chat, it is freed.** A shared start no prompt has started from for `Q4E_SPLIT_IDLE` seconds (1800) is dropped and
+  its checkpoint freed, when the next prompt arrives. At most 8 are kept; the longest unused goes first. So the most this can
+  hold is ~264 MB a card.
+- **Text only:** a prompt with pictures, or a parked conversation with them, is read as before. `pin=` works as before.
+  `Q4E_SPLIT=0` turns all of it off. The log says `a shared start of N tokens: the read checkpoints there` and `... its checkpoint freed`.
+- Answers are the same bytes: the positions come from the parked pieces and the recurrent states from the checkpoint, as a read
+  that went back to it would have them.
 
 ### Swapped, not thrown out (17 Dec 2026)
 
